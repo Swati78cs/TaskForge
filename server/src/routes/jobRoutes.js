@@ -7,6 +7,7 @@ const {
   cancelJob,
   retryJob,
   getJobLogs,
+  downloadJobPdf,
 } = require('../controllers/jobController');
 const { authenticate } = require('../middleware/auth');
 
@@ -33,5 +34,6 @@ router.get('/:id', getJobById);
 router.delete('/:id', cancelJob);
 router.post('/:id/retry', retryJob);
 router.get('/:id/logs', getJobLogs);
+router.get('/:id/download', downloadJobPdf);
 
 module.exports = router;

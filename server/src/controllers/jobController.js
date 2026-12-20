@@ -1,6 +1,8 @@
 const { z } = require('zod');
+const mongoose = require('mongoose');
 const JobService = require('../services/jobService');
 const { enqueueJob } = require('../queues/jobQueue');
+const { buildPdfBuffer } = require('../handlers/pdfHandler');
 const { ApiResponse, ApiError } = require('../utils/response');
 
 const createJobSchema = z.object({
@@ -98,6 +100,46 @@ const getJobLogs = async (req, res, next) => {
   }
 };
 
+const downloadJobPdf = async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      throw new ApiError(400, 'Invalid job ID', null, 'INVALID_JOB_ID');
+    }
+
+    const job = await JobService.getJobById(req.params.id, req.user);
+
+    if (job.type !== 'generate_pdf') {
+      throw new ApiError(
+        400,
+        `PDF download is only available for 'generate_pdf' jobs (received '${job.type}').`,
+        null,
+        'INVALID_JOB_TYPE'
+      );
+    }
+
+    if (job.status !== 'SUCCESS') {
+      throw new ApiError(
+        400,
+        `PDF download is only available for completed ('SUCCESS') jobs (current status: '${job.status}').`,
+        null,
+        'JOB_NOT_COMPLETED'
+      );
+    }
+
+    const pdfBuffer = await buildPdfBuffer(job.payload, {
+      generatedAt: job.completedAt || job.createdAt,
+    });
+
+    const filename = `taskforge-${job._id}.pdf`;
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Content-Length', pdfBuffer.length);
+    return res.status(200).send(pdfBuffer);
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   createJob,
   getJobs,
@@ -105,5 +147,6 @@ module.exports = {
   cancelJob,
   retryJob,
   getJobLogs,
+  downloadJobPdf,
   setQueueJobHook,
 };

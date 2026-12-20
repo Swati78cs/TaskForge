@@ -232,4 +232,136 @@ describe('Job Management APIs', () => {
       expect(retryRes.body.error.code).toBe('INVALID_STATE_TRANSITION');
     });
   });
+
+  describe('GET /api/jobs/:id/download (On-demand PDF download)', () => {
+    const pdfPayload = {
+      type: 'generate_pdf',
+      payload: {
+        title: 'Quarterly Report',
+        content: 'Generated on demand from MongoDB job payload.',
+        author: 'TaskForge QA',
+      },
+      priority: 'NORMAL',
+    };
+
+    const binaryParser = (res, callback) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => callback(null, Buffer.concat(chunks)));
+    };
+
+    it('should download a valid PDF for an owner on a completed generate_pdf job', async () => {
+      const created = await request(app)
+        .post('/api/jobs')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send(pdfPayload);
+
+      const jobId = created.body.data._id;
+      await Job.findByIdAndUpdate(jobId, { status: 'SUCCESS', completedAt: new Date() });
+
+      const res = await request(app)
+        .get(`/api/jobs/${jobId}/download`)
+        .set('Authorization', `Bearer ${userToken}`)
+        .buffer(true)
+        .parse(binaryParser);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.headers['content-type']).toMatch(/application\/pdf/);
+      expect(res.headers['content-disposition']).toBe(`attachment; filename="taskforge-${jobId}.pdf"`);
+      expect(Buffer.isBuffer(res.body)).toBe(true);
+      expect(res.body.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    });
+
+    it('should allow ADMIN to download another user completed generate_pdf job', async () => {
+      const created = await request(app)
+        .post('/api/jobs')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send(pdfPayload);
+
+      const jobId = created.body.data._id;
+      await Job.findByIdAndUpdate(jobId, { status: 'SUCCESS', completedAt: new Date() });
+
+      const res = await request(app)
+        .get(`/api/jobs/${jobId}/download`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .buffer(true)
+        .parse(binaryParser);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    });
+
+    it('should reject unauthenticated requests with 401', async () => {
+      const created = await request(app)
+        .post('/api/jobs')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send(pdfPayload);
+
+      const res = await request(app).get(`/api/jobs/${created.body.data._id}/download`);
+      expect(res.statusCode).toBe(401);
+    });
+
+    it('should reject downloads by another standard user with 403', async () => {
+      const created = await request(app)
+        .post('/api/jobs')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send(pdfPayload);
+
+      const jobId = created.body.data._id;
+      await Job.findByIdAndUpdate(jobId, { status: 'SUCCESS', completedAt: new Date() });
+
+      const res = await request(app)
+        .get(`/api/jobs/${jobId}/download`)
+        .set('Authorization', `Bearer ${user2Token}`);
+
+      expect(res.statusCode).toBe(403);
+    });
+
+    it('should return 404 for a missing job and 400 for malformed ID', async () => {
+      const fakeId = new mongoose.Types.ObjectId().toString();
+      const missingRes = await request(app)
+        .get(`/api/jobs/${fakeId}/download`)
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(missingRes.statusCode).toBe(404);
+
+      const badRes = await request(app)
+        .get('/api/jobs/not-a-valid-id/download')
+        .set('Authorization', `Bearer ${userToken}`);
+      expect(badRes.statusCode).toBe(400);
+      expect(badRes.body.error.code).toBe('INVALID_JOB_ID');
+    });
+
+    it('should reject non-PDF job types with 400 INVALID_JOB_TYPE', async () => {
+      const created = await request(app)
+        .post('/api/jobs')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send({ ...sampleJobData, idempotencyKey: 'non-pdf-download' });
+
+      const jobId = created.body.data._id;
+      await Job.findByIdAndUpdate(jobId, { status: 'SUCCESS' });
+
+      const res = await request(app)
+        .get(`/api/jobs/${jobId}/download`)
+        .set('Authorization', `Bearer ${userToken}`);
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.error.code).toBe('INVALID_JOB_TYPE');
+    });
+
+    it('should reject unsuccessful generate_pdf jobs with 400 JOB_NOT_COMPLETED', async () => {
+      const created = await request(app)
+        .post('/api/jobs')
+        .set('Authorization', `Bearer ${userToken}`)
+        .send(pdfPayload);
+
+      const jobId = created.body.data._id;
+
+      const res = await request(app)
+        .get(`/api/jobs/${jobId}/download`)
+        .set('Authorization', `Bearer ${userToken}`);
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.error.code).toBe('JOB_NOT_COMPLETED');
+    });
+  });
 });

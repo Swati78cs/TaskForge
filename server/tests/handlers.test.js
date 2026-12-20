@@ -1,9 +1,9 @@
 const sendEmailHandler = require('../src/handlers/emailHandler');
 const generatePdfHandler = require('../src/handlers/pdfHandler');
+const { buildPdfBuffer } = generatePdfHandler;
 const processImageHandler = require('../src/handlers/imageHandler');
 const apiRequestHandler = require('../src/handlers/apiRequestHandler');
 const { validateTargetUrl } = require('../src/utils/ssrfValidator');
-const fs = require('fs');
 
 describe('Real Job Handlers & Security Validation', () => {
   describe('SSRF Protection Validator', () => {
@@ -41,19 +41,30 @@ describe('Real Job Handlers & Security Validation', () => {
   });
 
   describe('generate_pdf handler', () => {
-    it('should generate a real PDF document using PDFKit', async () => {
+    it('should build a valid in-memory PDF buffer using PDFKit', async () => {
+      const pdfBuffer = await buildPdfBuffer(
+        {
+          title: 'Report 2026',
+          content: 'Sample analysis content for placement build.',
+          author: 'TaskForge Tester',
+        },
+        { generatedAt: '2026-12-20T12:00:00.000Z' }
+      );
+      expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
+      expect(pdfBuffer.length).toBeGreaterThan(0);
+      expect(pdfBuffer.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    });
+
+    it('should generate PDF metadata without writing files to disk', async () => {
       const result = await generatePdfHandler({
         title: 'Report 2026',
         content: 'Sample analysis content for placement build.',
       });
       expect(result.status).toBe('GENERATED');
+      expect(result.storage).toBe('ON_DEMAND');
       expect(result.fileSizeBytes).toBeGreaterThan(0);
-      expect(fs.existsSync(result.filePath)).toBe(true);
-
-      // Cleanup generated file
-      if (fs.existsSync(result.filePath)) {
-        fs.unlinkSync(result.filePath);
-      }
+      expect(result.filePath).toBeUndefined();
+      expect(result.filename).toMatch(/\.pdf$/);
     });
   });
 

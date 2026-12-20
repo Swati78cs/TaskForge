@@ -39,7 +39,7 @@ const redirectToLogin = () => {
   }
 };
 
-const formatApiError = (error) => {
+const formatApiError = async (error) => {
   if (error.code === 'ECONNABORTED' || /timeout/i.test(error.message || '')) {
     return new Error('Request timed out. The server may be starting up or temporarily unreachable. Please try again.');
   }
@@ -48,9 +48,19 @@ const formatApiError = (error) => {
     return new Error('Unable to reach the backend server. Please verify the API is online and CORS is configured correctly.');
   }
 
+  let responseData = error.response?.data;
+  if (typeof Blob !== 'undefined' && responseData instanceof Blob) {
+    try {
+      const text = await responseData.text();
+      responseData = JSON.parse(text);
+    } catch {
+      responseData = null;
+    }
+  }
+
   const message =
-    error.response?.data?.error?.message ||
-    error.response?.data?.message ||
+    responseData?.error?.message ||
+    responseData?.message ||
     error.message ||
     'An error occurred';
 
@@ -127,7 +137,7 @@ api.interceptors.response.use(
       redirectToLogin();
     }
 
-    return Promise.reject(formatApiError(error));
+    return Promise.reject(await formatApiError(error));
   }
 );
 

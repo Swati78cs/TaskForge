@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../services/api';
 import { StatusBadge } from '../components/StatusBadge';
-import { ArrowLeft, RefreshCw, RotateCcw, XCircle, Clock, Server, CheckCircle2, AlertCircle } from 'lucide-react';
+import { ArrowLeft, RefreshCw, RotateCcw, XCircle, Clock, Download, AlertCircle } from 'lucide-react';
 
 export const JobDetails = () => {
   const { id } = useParams();
@@ -10,6 +10,8 @@ export const JobDetails = () => {
   const [job, setJob] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
 
   const fetchJobDetails = async () => {
     try {
@@ -53,6 +55,32 @@ export const JobDetails = () => {
       fetchJobDetails();
     } catch (err) {
       alert(`Retry error: ${err.message}`);
+    }
+  };
+
+  const handleDownloadPdf = async () => {
+    setDownloadError('');
+    setDownloading(true);
+    let objectUrl = null;
+    try {
+      const pdfData = await api.get(`/jobs/${id}/download`, {
+        responseType: 'blob',
+      });
+      const blob = pdfData instanceof Blob ? pdfData : new Blob([pdfData], { type: 'application/pdf' });
+      objectUrl = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = `taskforge-${id}.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch (err) {
+      setDownloadError(err.message || 'Failed to download PDF');
+    } finally {
+      if (objectUrl) {
+        window.URL.revokeObjectURL(objectUrl);
+      }
+      setDownloading(false);
     }
   };
 
@@ -106,6 +134,21 @@ export const JobDetails = () => {
         </div>
 
         <div className="flex items-center gap-3">
+          {job.type === 'generate_pdf' && job.status === 'SUCCESS' && (
+            <button
+              onClick={handleDownloadPdf}
+              disabled={downloading}
+              className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-sm font-medium transition-colors shadow-lg shadow-emerald-600/20"
+            >
+              {downloading ? (
+                <RefreshCw className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              {downloading ? 'Preparing PDF...' : 'Download PDF'}
+            </button>
+          )}
+
           {['PENDING', 'QUEUED'].includes(job.status) && (
             <button
               onClick={handleCancel}
@@ -148,6 +191,16 @@ export const JobDetails = () => {
           <div className="text-xs text-slate-300 mt-1">{new Date(job.createdAt).toLocaleString()}</div>
         </div>
       </div>
+
+      {downloadError && (
+        <div className="p-4 bg-rose-500/10 border border-rose-500/20 text-rose-300 rounded-xl flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          <div>
+            <div className="font-semibold text-sm text-rose-400">Download Error</div>
+            <div className="text-xs mt-1">{downloadError}</div>
+          </div>
+        </div>
+      )}
 
       {job.lastError && (
         <div className="p-4 bg-rose-500/10 border border-rose-500/20 text-rose-300 rounded-xl flex items-start gap-3">
