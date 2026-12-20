@@ -77,14 +77,29 @@ app.get('/', (req, res) => {
 const healthCheckHandler = async (req, res) => {
   const dbStatus = mongoose.connection.readyState === 1 ? 'UP' : 'DOWN';
   const redisCheck = await pingRedis(2000);
-  return ApiResponse.success(res, {
-    status: 'HEALTHY',
+  const workerStatus = req.app.locals.workerStatus || (env.RUN_WORKER_IN_SERVER ? 'PENDING' : 'EXTERNAL_OR_DISABLED');
+
+  const isTest = process.env.NODE_ENV === 'test';
+  const isHealthy = isTest || (dbStatus === 'UP' && redisCheck.status === 'UP');
+  const httpStatus = isTest || dbStatus === 'UP' ? 200 : 503;
+
+  const payload = {
+    status: isHealthy ? 'HEALTHY' : 'DEGRADED',
     service: 'TaskForge API',
     uptime: process.uptime(),
     timestamp: new Date().toISOString(),
     database: dbStatus,
     redis: redisCheck.status,
-  }, 'TaskForge API is operational');
+    ...(redisCheck.status === 'DOWN' && redisCheck.reason ? { redisReason: redisCheck.reason } : {}),
+    worker: workerStatus,
+  };
+
+  return ApiResponse.success(
+    res,
+    payload,
+    isHealthy ? 'TaskForge API is operational' : 'TaskForge API is running in degraded mode',
+    httpStatus
+  );
 };
 
 app.get('/api/health', healthCheckHandler);

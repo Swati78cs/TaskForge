@@ -35,7 +35,7 @@ module.exports = {
   REDIS_PORT: parseInt(process.env.REDIS_PORT || '6379', 10),
   REDIS_USERNAME: process.env.REDIS_USERNAME || undefined,
   REDIS_PASSWORD: process.env.REDIS_PASSWORD || undefined,
-  REDIS_TLS: process.env.REDIS_TLS === 'true',
+  REDIS_TLS: process.env.REDIS_TLS === undefined ? undefined : process.env.REDIS_TLS === 'true',
   JWT_SECRET: process.env.JWT_SECRET || 'taskforge_default_secret_key_32_chars_min',
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '15m',
   JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET || 'taskforge_default_refresh_secret_key_32_chars_min',

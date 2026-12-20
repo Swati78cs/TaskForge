@@ -1,9 +1,60 @@
 const Redis = require('ioredis');
 const env = require('./env');
 
+const stripQuotes = (value) => {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+};
+
+const sanitizeRedisMessage = (message = '') => {
+  return String(message)
+    .replace(/(rediss?:\/\/)[^@\s]+@/gi, '$1***:***@')
+    .replace(/(password[=:\s]+)[^\s,;]+/gi, '$1***');
+};
+
+const classifyRedisError = (errorMessage = '') => {
+  const msg = String(errorMessage || '').toUpperCase();
+  if (msg.includes('ENOTFOUND') || msg.includes('EAI_AGAIN')) return 'ENOTFOUND';
+  if (msg.includes('ECONNREFUSED')) return 'ECONNREFUSED';
+  if (
+    msg.includes('WRONGPASS') ||
+    msg.includes('NOAUTH') ||
+    msg.includes('INVALID PASSWORD') ||
+    msg.includes('AUTHENTICATION') ||
+    msg.includes('ERR AUTH')
+  ) {
+    return 'AUTH_FAILED';
+  }
+  if (msg.includes('ETIMEDOUT') || msg.includes('TIMED OUT') || msg.includes('TIMEOUT')) {
+    return 'TIMEOUT';
+  }
+  if (
+    msg.includes('CERT') ||
+    msg.includes('TLS') ||
+    msg.includes('SSL') ||
+    msg.includes('WRONG_VERSION_NUMBER') ||
+    msg.includes('SELF_SIGNED') ||
+    msg.includes('UNABLE_TO_VERIFY')
+  ) {
+    return 'TLS_ERROR';
+  }
+  if (msg.includes('ECONNRESET') || msg.includes('CONNECTION IS CLOSED') || msg.includes('READONLY')) {
+    return 'CONNECTION_RESET';
+  }
+  return 'CONNECTION_ERROR';
+};
+
 const parseRedisUrl = (redisUrl) => {
   try {
-    const parsed = new URL(redisUrl.trim());
+    const cleaned = stripQuotes(redisUrl);
+    const parsed = new URL(cleaned);
     if (parsed.protocol !== 'redis:' && parsed.protocol !== 'rediss:') {
       throw new Error(`Unsupported protocol "${parsed.protocol}"`);
     }
@@ -25,13 +76,14 @@ const parseRedisUrl = (redisUrl) => {
     }
     return options;
   } catch (err) {
-    console.error('[Redis] Failed to parse Redis URL:', err.message);
+    console.error('[Redis] Failed to parse Redis URL:', sanitizeRedisMessage(err.message));
     return null;
   }
 };
 
 const shouldUseTls = (host, port) => {
-  if (env.REDIS_TLS) return true;
+  if (env.REDIS_TLS === true) return true;
+  if (env.REDIS_TLS === false) return false;
   if (typeof host === 'string' && host.endsWith('.upstash.io')) return true;
   if (port === 6380) return true;
   return false;
@@ -59,27 +111,37 @@ const getRedisConnectionOptions = () => {
     }
   }
 
+  const rawHost = stripQuotes(env.REDIS_HOST || '127.0.0.1');
+
   // Handle REDIS_HOST mistakenly containing a full redis:// or rediss:// URL
-  if (typeof env.REDIS_HOST === 'string' && /^(redis|rediss):\/\//i.test(env.REDIS_HOST.trim())) {
-    const parsed = parseRedisUrl(env.REDIS_HOST);
+  if (typeof rawHost === 'string' && /^(redis|rediss):\/\//i.test(rawHost)) {
+    const parsed = parseRedisUrl(rawHost);
     if (parsed) {
       return {
         ...baseOptions,
         ...parsed,
-        ...(env.REDIS_PASSWORD && !parsed.password ? { password: env.REDIS_PASSWORD } : {}),
-        ...(env.REDIS_USERNAME && !parsed.username ? { username: env.REDIS_USERNAME } : {}),
+        ...(env.REDIS_PASSWORD && !parsed.password ? { password: stripQuotes(env.REDIS_PASSWORD) } : {}),
+        ...(env.REDIS_USERNAME && !parsed.username ? { username: stripQuotes(env.REDIS_USERNAME) } : {}),
       };
     }
   }
 
-  const host = (env.REDIS_HOST || '127.0.0.1').trim();
-  const port = env.REDIS_PORT || 6379;
+  let host = rawHost || '127.0.0.1';
+  let port = env.REDIS_PORT || 6379;
+
+  // Handle host:port format placed in REDIS_HOST without a scheme
+  const hostPortMatch = host.match(/^([^:\[\]]+):(\d+)$/);
+  if (hostPortMatch) {
+    host = hostPortMatch[1];
+    port = parseInt(hostPortMatch[2], 10);
+  }
+
   const options = {
     ...baseOptions,
     host,
     port,
-    username: env.REDIS_USERNAME || undefined,
-    password: env.REDIS_PASSWORD || undefined,
+    username: env.REDIS_USERNAME ? stripQuotes(env.REDIS_USERNAME) : undefined,
+    password: env.REDIS_PASSWORD ? stripQuotes(env.REDIS_PASSWORD) : undefined,
   };
 
   if (shouldUseTls(host, port)) {
@@ -127,6 +189,7 @@ const pingRedis = async (timeoutMs = 3000) => {
   }
 
   let client;
+  let timer;
   let lastErrorMessage = '';
   try {
     const opts = {
@@ -148,15 +211,24 @@ const pingRedis = async (timeoutMs = 3000) => {
         await client.connect();
         await client.ping();
       })(),
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error(`Redis ping timed out after ${timeoutMs}ms`)), timeoutMs)
-      ),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Redis ping timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
     ]);
 
     return { status: 'UP' };
   } catch (err) {
-    return { status: 'DOWN', error: lastErrorMessage || err.message };
+    const rawError = lastErrorMessage || err.message;
+    const safeError = sanitizeRedisMessage(rawError);
+    return {
+      status: 'DOWN',
+      reason: classifyRedisError(rawError),
+      error: safeError,
+    };
   } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
     if (client) {
       try {
         client.disconnect();
@@ -170,6 +242,8 @@ const pingRedis = async (timeoutMs = 3000) => {
 module.exports = {
   getRedisConnectionOptions,
   getSafeRedisSummary,
+  classifyRedisError,
+  sanitizeRedisMessage,
   createRedisClient,
   pingRedis,
 };

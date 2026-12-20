@@ -59,13 +59,39 @@ const startServer = async () => {
     });
 
     let workerInstance = null;
+    let workerRetryTimer = null;
+    app.locals.workerStatus = env.RUN_WORKER_IN_SERVER ? 'WAITING_FOR_REDIS' : 'EXTERNAL_OR_DISABLED';
+
+    const startInProcessWorker = () => {
+      if (workerInstance) return;
+      const { createWorker } = require('./workers/jobWorker');
+      workerInstance = createWorker();
+      app.locals.workerStatus = 'ACTIVE';
+      console.log(`[Server] In-process worker active [ID: ${workerInstance.workerId}]`);
+    };
+
     if (env.RUN_WORKER_IN_SERVER) {
       if (redisCheck.status === 'UP') {
-        const { createWorker } = require('./workers/jobWorker');
-        workerInstance = createWorker();
-        console.log(`[Server] In-process worker active [ID: ${workerInstance.workerId}]`);
+        startInProcessWorker();
       } else {
-        console.warn('[Server] Skipping in-process worker startup because Redis is currently unavailable.');
+        console.warn('[Server] Skipping in-process worker startup because Redis is currently unavailable. Will retry every 30s.');
+        workerRetryTimer = setInterval(async () => {
+          if (workerInstance) {
+            clearInterval(workerRetryTimer);
+            workerRetryTimer = null;
+            return;
+          }
+          const retryCheck = await pingRedis(3000);
+          if (retryCheck.status === 'UP') {
+            console.log('[Redis] Connectivity restored. Starting in-process worker...');
+            clearInterval(workerRetryTimer);
+            workerRetryTimer = null;
+            startInProcessWorker();
+          }
+        }, 30000);
+        if (typeof workerRetryTimer.unref === 'function') {
+          workerRetryTimer.unref();
+        }
       }
     }
 
@@ -77,9 +103,14 @@ const startServer = async () => {
 
     const gracefulShutdown = async (signal) => {
       console.log(`\n[Server] ${signal} signal received. Closing HTTP server...`);
+      if (workerRetryTimer) {
+        clearInterval(workerRetryTimer);
+        workerRetryTimer = null;
+      }
       if (workerInstance) {
         try {
           await workerInstance.stop();
+          app.locals.workerStatus = 'STOPPED';
         } catch (e) {
           console.error('[Server] Error stopping worker:', e.message);
         }
