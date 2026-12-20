@@ -3,6 +3,8 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const mongoose = require('mongoose');
+const env = require('./config/env');
+const { pingRedis } = require('./config/redis');
 const { ApiResponse, ApiError } = require('./utils/response');
 const errorHandler = require('./middleware/errorHandler');
 
@@ -14,10 +16,37 @@ const metricsRoutes = require('./routes/metricsRoutes');
 
 const app = express();
 
+// Trust first proxy (required on Render for accurate client IPs in rate limiting)
+app.set('trust proxy', 1);
+
+const normalizeOrigin = (origin) => String(origin || '').trim().replace(/\/+$/, '');
+
+const allowedOrigins = (env.CLIENT_URL || '')
+  .split(',')
+  .map(normalizeOrigin)
+  .filter(Boolean);
+
+if (env.NODE_ENV !== 'production' && allowedOrigins.length === 0) {
+  allowedOrigins.push('http://localhost:5173', 'http://127.0.0.1:5173');
+}
+
 // Security and utility middleware
 app.use(helmet());
 app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:5173',
+  origin: (origin, callback) => {
+    // Allow non-browser requests (health checks, curl, server-to-server)
+    if (!origin) {
+      return callback(null, true);
+    }
+
+    const normalized = normalizeOrigin(origin);
+    if (allowedOrigins.includes(normalized)) {
+      return callback(null, true);
+    }
+
+    console.warn(`[CORS] Blocked request from unauthorized origin: ${normalized}`);
+    return callback(new ApiError(403, 'Origin not allowed by CORS policy', null, 'CORS_NOT_ALLOWED'));
+  },
   credentials: true,
 }));
 app.use(express.json({ limit: '10mb' }));
@@ -34,17 +63,32 @@ app.use('/api/schedules', scheduleRoutes);
 app.use('/api/workers', workerRoutes);
 app.use('/api/metrics', metricsRoutes);
 
+// Root Service Info Endpoint
+app.get('/', (req, res) => {
+  return ApiResponse.success(res, {
+    service: 'TaskForge API',
+    status: 'RUNNING',
+    apiBase: '/api',
+    health: '/api/health',
+  }, 'TaskForge API is running');
+});
+
 // Health Check Endpoint
-app.get('/api/health', (req, res) => {
+const healthCheckHandler = async (req, res) => {
   const dbStatus = mongoose.connection.readyState === 1 ? 'UP' : 'DOWN';
+  const redisCheck = await pingRedis(2000);
   return ApiResponse.success(res, {
     status: 'HEALTHY',
     service: 'TaskForge API',
     uptime: process.uptime(),
     timestamp: new Date().toISOString(),
     database: dbStatus,
+    redis: redisCheck.status,
   }, 'TaskForge API is operational');
-});
+};
+
+app.get('/api/health', healthCheckHandler);
+app.get('/health', healthCheckHandler);
 
 // 404 Handler for undefined routes
 app.use((req, res, next) => {

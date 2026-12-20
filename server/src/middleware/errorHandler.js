@@ -1,7 +1,9 @@
 const { ApiError, ApiResponse } = require('../utils/response');
+const { sanitizeMongoMessage } = require('../config/db');
 
 const errorHandler = (err, req, res, next) => {
-  console.error(`[Error] ${req.method} ${req.originalUrl}:`, err);
+  const safeMsg = sanitizeMongoMessage(err?.message || 'Unknown error');
+  console.error(`[Error] ${req.method} ${req.originalUrl}: ${err?.name || 'Error'} - ${safeMsg}`);
 
   if (err instanceof ApiError) {
     return ApiResponse.error(res, err.message, err.statusCode, err.code, err.details);
@@ -37,9 +39,10 @@ const errorHandler = (err, req, res, next) => {
   const statusCode = err.statusCode || 500;
   const message = process.env.NODE_ENV === 'production' && statusCode === 500
     ? 'Internal Server Error'
-    : err.message || 'Internal Server Error';
+    : safeMsg || 'Internal Server Error';
+  const details = process.env.NODE_ENV === 'production' ? null : err.stack;
 
-  return ApiResponse.error(res, message, statusCode, 'INTERNAL_SERVER_ERROR', err.stack);
+  return ApiResponse.error(res, message, statusCode, 'INTERNAL_SERVER_ERROR', details);
 };
 
 module.exports = errorHandler;

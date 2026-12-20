@@ -12,6 +12,7 @@ const priorityMap = {
 };
 
 let jobQueue = null;
+let lastQueueErrorAt = 0;
 
 const getJobQueue = () => {
   if (!jobQueue) {
@@ -22,8 +23,30 @@ const getJobQueue = () => {
         removeOnFail: { age: 604800, count: 5000 },
       },
     });
+    jobQueue.on('error', (err) => {
+      if (process.env.NODE_ENV !== 'test') {
+        const now = Date.now();
+        if (now - lastQueueErrorAt > 10000) {
+          lastQueueErrorAt = now;
+          console.error('[Queue] BullMQ Redis error:', err.message);
+        }
+      }
+    });
   }
   return jobQueue;
+};
+
+const closeJobQueue = async () => {
+  if (jobQueue) {
+    const queueToClose = jobQueue;
+    jobQueue = null;
+    try {
+      await queueToClose.close();
+      console.log('[Queue] BullMQ queue closed.');
+    } catch (err) {
+      console.error('[Queue] Error closing BullMQ queue:', err.message);
+    }
+  }
 };
 
 /**
@@ -70,6 +93,7 @@ const enqueueJob = async (mongoJob) => {
 module.exports = {
   QUEUE_NAME,
   getJobQueue,
+  closeJobQueue,
   enqueueJob,
   priorityMap,
 };

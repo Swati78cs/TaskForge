@@ -153,6 +153,15 @@ const createWorker = (workerIdOverride = null) => {
     console.error(`[Worker ${workerId}] Job ${job ? job.id : 'unknown'} failed: ${err.message}`);
   });
 
+  let lastWorkerErrorAt = 0;
+  bullWorker.on('error', (err) => {
+    const now = Date.now();
+    if (now - lastWorkerErrorAt > 10000) {
+      lastWorkerErrorAt = now;
+      console.error(`[Worker ${workerId}] BullMQ Redis error: ${err.message}`);
+    }
+  });
+
   bullWorker.on('stalled', (jobId) => {
     console.warn(`[Worker ${workerId}] Stalled job detected: ${jobId}`);
   });
